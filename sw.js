@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ikigai-notes-v2';
+const CACHE_NAME = 'ikigai-notes-v3';
 const APP_SHELL = [
   './',
   './index.html',
@@ -34,10 +34,15 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  event.respondWith(
-    caches.match(req).then((cached) => {
-      if (cached) return cached;
-      return fetch(req)
+  const isAppCode =
+    req.mode === 'navigate' ||
+    url.pathname.endsWith('/') ||
+    /\.(html|js|css|webmanifest)$/i.test(url.pathname);
+
+  if (isAppCode) {
+    // Network-first so updates always reach phones right away; fall back to cache offline
+    event.respondWith(
+      fetch(req)
         .then((res) => {
           if (res && res.status === 200) {
             const copy = res.clone();
@@ -45,7 +50,22 @@ self.addEventListener('fetch', (event) => {
           }
           return res;
         })
-        .catch(() => caches.match('./index.html'));
+        .catch(() => caches.match(req).then((c) => c || caches.match('./index.html')))
+    );
+    return;
+  }
+
+  // Cache-first for static icons & assets
+  event.respondWith(
+    caches.match(req).then((cached) => {
+      if (cached) return cached;
+      return fetch(req).then((res) => {
+        if (res && res.status === 200) {
+          const copy = res.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
+        }
+        return res;
+      });
     })
   );
 });
