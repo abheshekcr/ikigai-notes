@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <radialGradient id="centerGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FFF5D6" stop-opacity="0.95"/>
+      <stop offset="55%" stop-color="#F2C86B" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#F2C86B" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#20252A"/>
+      <stop offset="100%" stop-color="#14171A"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <g style="mix-blend-mode:screen">
+    <circle cx="256" cy="184" r="108" fill="#E46E5B" fill-opacity="0.62" stroke="#F49A8B" stroke-opacity="0.45" stroke-width="2"/>
+    <circle cx="184" cy="256" r="108" fill="#4CA683" fill-opacity="0.62" stroke="#80CBAE" stroke-opacity="0.45" stroke-width="2"/>
+    <circle cx="256" cy="328" r="108" fill="#E2A53B" fill-opacity="0.62" stroke="#F4CA7B" stroke-opacity="0.45" stroke-width="2"/>
+    <circle cx="328" cy="256" r="108" fill="#678EC6" fill-opacity="0.62" stroke="#9AB7E0" stroke-opacity="0.45" stroke-width="2"/>
+  </g>
+  <circle cx="256" cy="256" r="56" fill="url(#centerGlow)"/>
+  <circle cx="256" cy="256" r="16" fill="#FFF7E2" fill-opacity="0.95"/>
+</svg>
