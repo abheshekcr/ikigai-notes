@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ikigai-notes-v1';
+const CACHE_NAME = 'ikigai-notes-v2';
 const APP_SHELL = [
   './',
   './index.html',

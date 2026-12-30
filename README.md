@@ -13,7 +13,15 @@ A calm, mobile-first, offline-ready notes app built around the four pillars of *
 - **Automatic Theme Detector**: gently surfaces recurring words and tags that appear across multiple pillars.
 - **Guided Reflection Prompts** inside every pillar with one-tap "Reflect".
 - **Installable Phone App (PWA)** with custom icons, safe-area support, light/dark themes, and full offline support.
-- **Private & Portable**: notes save locally in your browser with one-tap Markdown summary export/share and JSON backup/import.
+- **Private & Syncable**: notes save locally in your browser and can **auto-sync across laptop & phone** via a private (secret) GitHub Gist, plus one-tap Markdown export/share and JSON backup/import.
+
+## Auto-Sync Between Laptop & Phone
+1. Open **Sync & Backup** in the app on your laptop.
+2. Tap **Create a GitHub token (`gist` scope)** — generate a token with only the **`gist`** checkbox selected.
+3. Paste the token and tap **Connect & Sync** (creates a single secret Gist named `ikigai-notes-sync.json`).
+4. Do the same on your phone with the same token — it automatically finds that Gist and merges notes from both devices.
+
+Your token is stored only in each browser's `localStorage` and is never uploaded or included in JSON backups.
 
 ## Deploy to GitHub Pages
 1. Push this folder to a GitHub repository (branch `main`).

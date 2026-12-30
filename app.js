@@ -6,7 +6,12 @@
   'use strict';
 
   const STORAGE_KEY = 'ikigai-notes-v1';
+  const DELETED_KEY = 'ikigai-deleted-v1';
+  const SYNC_KEY = 'ikigai-sync-v1';
   const THEME_KEY = 'ikigai-theme';
+  const GIST_FILENAME = 'ikigai-notes-sync.json';
+  const GIST_DESCRIPTION = 'Ikigai Notes Sync Data (private)';
+  const TOMBSTONE_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 
   const PILLARS = [
     {
@@ -175,6 +180,11 @@
 
   // App State
   let notes = loadNotes();
+  let deletedIds = loadDeletedIds();
+  let syncConfig = loadSyncConfig();
+  let isSyncing = false;
+  let syncDebounceTimer = null;
+  let lastAutoSyncAttempt = 0;
   let currentView = 'overview';
   let searchQuery = '';
   let sectionFilter = 'all'; // 'all' | 'pinned' | 'linked'
@@ -203,6 +213,19 @@
   const toastMsg = document.getElementById('toast-message');
   const toastAction = document.getElementById('toast-action');
   const saveIndicator = document.getElementById('save-indicator-desktop');
+  const syncBtnDesktop = document.getElementById('btn-sync-desktop');
+  const syncBtnMobile = document.getElementById('btn-sync-mobile');
+  const syncDotMobile = document.getElementById('sync-dot-mobile');
+  const syncStatusPill = document.getElementById('sync-status-pill');
+  const syncSetupPanel = document.getElementById('sync-setup-panel');
+  const syncConnectedPanel = document.getElementById('sync-connected-panel');
+  const syncTokenInput = document.getElementById('sync-token-input');
+  const syncGistInput = document.getElementById('sync-gist-input');
+  const syncLastTime = document.getElementById('sync-last-time');
+  const syncGistIdLabel = document.getElementById('sync-gist-id-label');
+  const syncAutoToggle = document.getElementById('sync-auto-toggle');
+  const syncErrorSetup = document.getElementById('sync-error-setup');
+  const syncErrorConnected = document.getElementById('sync-error-connected');
   const installBannerBtn = document.getElementById('btn-install-banner');
   const installModalBtn = document.getElementById('btn-install-modal');
 
@@ -220,17 +243,74 @@
     }
   }
 
-  function saveNotes() {
+  function loadDeletedIds() {
+    try {
+      const raw = localStorage.getItem(DELETED_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function saveDeletedIds() {
+    try {
+      pruneTombstones(deletedIds);
+      localStorage.setItem(DELETED_KEY, JSON.stringify(deletedIds));
+    } catch {}
+  }
+
+  function pruneTombstones(map) {
+    const cutoff = Date.now() - TOMBSTONE_TTL_MS;
+    for (const [id, ts] of Object.entries(map)) {
+      if (!Number.isFinite(ts) || ts < cutoff) delete map[id];
+    }
+  }
+
+  function loadSyncConfig() {
+    try {
+      const raw = localStorage.getItem(SYNC_KEY);
+      if (!raw) return { token: '', gistId: '', lastSyncedAt: 0, autoSync: true, lastError: '' };
+      const p = JSON.parse(raw);
+      return {
+        token: typeof p.token === 'string' ? p.token : '',
+        gistId: typeof p.gistId === 'string' ? p.gistId : '',
+        lastSyncedAt: Number(p.lastSyncedAt) || 0,
+        autoSync: p.autoSync !== false,
+        lastError: ''
+      };
+    } catch {
+      return { token: '', gistId: '', lastSyncedAt: 0, autoSync: true, lastError: '' };
+    }
+  }
+
+  function saveSyncConfig() {
+    try {
+      localStorage.setItem(SYNC_KEY, JSON.stringify({
+        token: syncConfig.token,
+        gistId: syncConfig.gistId,
+        lastSyncedAt: syncConfig.lastSyncedAt,
+        autoSync: syncConfig.autoSync
+      }));
+    } catch {}
+  }
+
+  function saveNotes(options = {}) {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(notes));
-      if (saveIndicator) {
+      if (!options.skipSync) {
+        updateSyncUI();
+        scheduleAutoSync();
+      }
+      if (saveIndicator && !isSyncing) {
         saveIndicator.classList.add('saving');
         const span = saveIndicator.querySelector('span:last-child');
-        if (span) span.textContent = 'Saving...';
+        if (span) span.textContent = syncConfig.token ? 'Saving locally...' : 'Saving...';
         clearTimeout(saveIndicator._t);
         saveIndicator._t = setTimeout(() => {
           saveIndicator.classList.remove('saving');
-          if (span) span.textContent = 'Saved on device';
+          updateSyncUI();
         }, 420);
       }
     } catch {
@@ -1045,13 +1125,18 @@
     const idx = notes.findIndex((n) => n.id === editorState.id);
     if (idx === -1) return;
     lastDeleted = { note: notes[idx], index: idx };
+    deletedIds[notes[idx].id] = Date.now();
+    saveDeletedIds();
     notes.splice(idx, 1);
     saveNotes();
     closeNoteModal();
     render();
     showToast('Note deleted', 'Undo', () => {
       if (!lastDeleted) return;
-      notes.splice(Math.min(lastDeleted.index, notes.length), 0, lastDeleted.note);
+      const restored = { ...lastDeleted.note, updatedAt: Date.now() };
+      delete deletedIds[restored.id];
+      saveDeletedIds();
+      notes.splice(Math.min(lastDeleted.index, notes.length), 0, restored);
       lastDeleted = null;
       saveNotes();
       render();
@@ -1210,13 +1295,361 @@
       showToast('Already empty');
       return;
     }
-    const ok = window.confirm('Delete all Ikigai notes on this device? Consider exporting a JSON backup first.');
+    const ok = window.confirm('Delete all Ikigai notes on this device? If sync is connected, this will also clear synced notes.');
     if (!ok) return;
+    const now = Date.now();
+    for (const n of notes) deletedIds[n.id] = now;
+    saveDeletedIds();
     notes = [];
     saveNotes();
     backupModal.hidden = true;
     render();
     showToast('All notes cleared');
+  }
+
+  // =========================================================================
+  // Private GitHub Gist Sync (Conflict-Free Merge + Soft Deletes)
+  // =========================================================================
+  function normalizeNote(item) {
+    if (!item || typeof item.body !== 'string' || !PILLAR_MAP[item.pillar]) return null;
+    const createdAt = Number(item.createdAt) || Date.now();
+    return {
+      id: typeof item.id === 'string' && item.id ? item.id : makeId(),
+      pillar: item.pillar,
+      linkedPillars: Array.isArray(item.linkedPillars)
+        ? [...new Set(item.linkedPillars.filter((p) => p !== item.pillar && PILLAR_MAP[p]))]
+        : [],
+      title: typeof item.title === 'string' ? item.title : '',
+      body: item.body,
+      tags: Array.isArray(item.tags) ? item.tags.map(String) : [],
+      strength: Math.min(5, Math.max(1, Number(item.strength) || 3)),
+      pinned: Boolean(item.pinned),
+      createdAt,
+      updatedAt: Number(item.updatedAt) || createdAt
+    };
+  }
+
+  function canonicalSignature(noteList, deletedMap) {
+    const cleanNotes = [...noteList]
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((n) => ({
+        id: n.id,
+        pillar: n.pillar,
+        linkedPillars: [...(n.linkedPillars || [])].sort(),
+        title: n.title || '',
+        body: n.body || '',
+        tags: [...(n.tags || [])],
+        strength: Number(n.strength) || 3,
+        pinned: Boolean(n.pinned),
+        createdAt: Number(n.createdAt) || 0,
+        updatedAt: Number(n.updatedAt) || 0
+      }));
+    const cleanDel = {};
+    for (const k of Object.keys(deletedMap || {}).sort()) {
+      cleanDel[k] = Number(deletedMap[k]) || 0;
+    }
+    return JSON.stringify({ notes: cleanNotes, deletedIds: cleanDel });
+  }
+
+  function mergeSyncData(localNotes, localDeleted, remotePayload) {
+    const remoteNotes = Array.isArray(remotePayload?.notes)
+      ? remotePayload.notes.map(normalizeNote).filter(Boolean)
+      : [];
+    const remoteDeleted = remotePayload?.deletedIds && typeof remotePayload.deletedIds === 'object'
+      ? remotePayload.deletedIds
+      : {};
+
+    const mergedDeleted = { ...localDeleted };
+    for (const [id, ts] of Object.entries(remoteDeleted)) {
+      const rTs = Number(ts) || 0;
+      if (!mergedDeleted[id] || rTs > mergedDeleted[id]) mergedDeleted[id] = rTs;
+    }
+    pruneTombstones(mergedDeleted);
+
+    const byId = new Map();
+    for (const raw of [...localNotes, ...remoteNotes]) {
+      const n = normalizeNote(raw);
+      if (!n) continue;
+      const existing = byId.get(n.id);
+      if (!existing || (n.updatedAt || n.createdAt) > (existing.updatedAt || existing.createdAt)) {
+        byId.set(n.id, n);
+      }
+    }
+
+    const mergedNotes = [];
+    for (const n of byId.values()) {
+      const delTs = mergedDeleted[n.id];
+      const noteTs = n.updatedAt || n.createdAt || 0;
+      if (delTs && delTs >= noteTs) {
+        continue;
+      }
+      if (delTs && noteTs > delTs) {
+        delete mergedDeleted[n.id];
+      }
+      mergedNotes.push(n);
+    }
+
+    mergedNotes.sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
+    return { notes: mergedNotes, deletedIds: mergedDeleted };
+  }
+
+  function ghHeaders(token) {
+    return {
+      Accept: 'application/vnd.github+json',
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json'
+    };
+  }
+
+  async function ghRequest(url, token, options = {}) {
+    const res = await fetch(url, {
+      ...options,
+      headers: { ...ghHeaders(token), ...(options.headers || {}) }
+    });
+    if (!res.ok) {
+      let detail = `GitHub API error (${res.status})`;
+      if (res.status === 401) detail = 'Invalid or expired GitHub token. Check that it is copied correctly.';
+      else if (res.status === 403) detail = 'Access denied. Ensure your token has the "gist" permission.';
+      else if (res.status === 404) detail = 'Sync Gist not found. Clear Gist ID to auto-find or create a new one.';
+      throw new Error(detail);
+    }
+    return res.json();
+  }
+
+  async function findOrCreateSyncGist(token, preferredGistId = '') {
+    const cleanId = preferredGistId.trim();
+    if (cleanId) {
+      return ghRequest(`https://api.github.com/gists/${encodeURIComponent(cleanId)}`, token);
+    }
+
+    // Search existing secret gists so a second device links automatically
+    const list = await ghRequest('https://api.github.com/gists?per_page=100', token);
+    const existing = Array.isArray(list)
+      ? list.find((g) => g.files && g.files[GIST_FILENAME])
+      : null;
+    if (existing) {
+      return ghRequest(`https://api.github.com/gists/${existing.id}`, token);
+    }
+
+    // Create a brand new secret gist
+    const payload = {
+      app: 'ikigai-notes',
+      version: 2,
+      updatedAt: Date.now(),
+      notes,
+      deletedIds
+    };
+    return ghRequest('https://api.github.com/gists', token, {
+      method: 'POST',
+      body: JSON.stringify({
+        description: GIST_DESCRIPTION,
+        public: false,
+        files: {
+          [GIST_FILENAME]: {
+            content: JSON.stringify(payload, null, 2)
+          }
+        }
+      })
+    });
+  }
+
+  async function readGistPayload(gist, token) {
+    const file = gist?.files?.[GIST_FILENAME];
+    if (!file) return { notes: [], deletedIds: {} };
+    let raw = file.content || '';
+    if (file.truncated && file.raw_url) {
+      const res = await fetch(file.raw_url, { headers: { Authorization: `Bearer ${token}` } });
+      if (res.ok) raw = await res.text();
+    }
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : { notes: [], deletedIds: {} };
+    } catch {
+      return { notes: [], deletedIds: {} };
+    }
+  }
+
+  async function syncWithGist({ silent = false, connectToken = '', connectGistId = '' } = {}) {
+    const token = (connectToken || syncConfig.token || '').trim();
+    if (!token || isSyncing) return false;
+    if (!navigator.onLine) {
+      syncConfig.lastError = 'Offline — will sync when back online.';
+      updateSyncUI();
+      if (!silent) showToast('Offline — will sync when connected');
+      return false;
+    }
+
+    isSyncing = true;
+    syncConfig.lastError = '';
+    if (syncErrorSetup) syncErrorSetup.hidden = true;
+    if (syncErrorConnected) syncErrorConnected.hidden = true;
+    updateSyncUI();
+
+    try {
+      const targetGistId = connectToken ? connectGistId : syncConfig.gistId;
+      const gist = await findOrCreateSyncGist(token, targetGistId);
+      const remotePayload = await readGistPayload(gist, token);
+
+      const localSig = canonicalSignature(notes, deletedIds);
+      const remoteSig = canonicalSignature(
+        Array.isArray(remotePayload.notes) ? remotePayload.notes.map(normalizeNote).filter(Boolean) : [],
+        remotePayload.deletedIds || {}
+      );
+
+      const merged = mergeSyncData(notes, deletedIds, remotePayload);
+      const mergedSig = canonicalSignature(merged.notes, merged.deletedIds);
+
+      if (mergedSig !== localSig) {
+        notes = merged.notes;
+        deletedIds = merged.deletedIds;
+        saveDeletedIds();
+        saveNotes({ skipSync: true });
+        render();
+      }
+
+      if (mergedSig !== remoteSig || !gist.files?.[GIST_FILENAME]) {
+        const out = {
+          app: 'ikigai-notes',
+          version: 2,
+          updatedAt: Date.now(),
+          notes: merged.notes,
+          deletedIds: merged.deletedIds
+        };
+        await ghRequest(`https://api.github.com/gists/${gist.id}`, token, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            description: GIST_DESCRIPTION,
+            files: {
+              [GIST_FILENAME]: {
+                content: JSON.stringify(out, null, 2)
+              }
+            }
+          })
+        });
+      }
+
+      syncConfig.token = token;
+      syncConfig.gistId = gist.id;
+      syncConfig.lastSyncedAt = Date.now();
+      syncConfig.lastError = '';
+      saveSyncConfig();
+      isSyncing = false;
+      updateSyncUI();
+      if (!silent) showToast(`Synced (${notes.length} ${notes.length === 1 ? 'note' : 'notes'})`);
+      return true;
+    } catch (err) {
+      const msg = err?.message || 'Sync failed. Please try again.';
+      syncConfig.lastError = msg;
+      isSyncing = false;
+      updateSyncUI();
+      if (connectToken && syncErrorSetup) {
+        syncErrorSetup.textContent = msg;
+        syncErrorSetup.hidden = false;
+      } else if (syncErrorConnected) {
+        syncErrorConnected.textContent = msg;
+        syncErrorConnected.hidden = false;
+      }
+      if (!silent) showToast('Sync failed — open Sync & Backup');
+      return false;
+    }
+  }
+
+  function scheduleAutoSync() {
+    if (!syncConfig.token || !syncConfig.autoSync) return;
+    clearTimeout(syncDebounceTimer);
+    syncDebounceTimer = setTimeout(() => {
+      syncWithGist({ silent: true });
+    }, 1800);
+  }
+
+  function maybeBackgroundSync() {
+    if (!syncConfig.token || !syncConfig.autoSync || !navigator.onLine) return;
+    const now = Date.now();
+    if (now - lastAutoSyncAttempt < 15000) return;
+    lastAutoSyncAttempt = now;
+    syncWithGist({ silent: true });
+  }
+
+  function updateSyncUI() {
+    const connected = Boolean(syncConfig.token && syncConfig.gistId);
+
+    // Sidebar status button
+    if (saveIndicator) {
+      saveIndicator.classList.remove('syncing', 'synced', 'error');
+      const label = saveIndicator.querySelector('span:last-child');
+      if (isSyncing) {
+        saveIndicator.classList.add('syncing');
+        if (label) label.textContent = 'Syncing...';
+      } else if (connected && syncConfig.lastError) {
+        saveIndicator.classList.add('error');
+        if (label) label.textContent = navigator.onLine ? 'Sync error' : 'Offline · saved';
+      } else if (connected) {
+        saveIndicator.classList.add('synced');
+        if (label) label.textContent = syncConfig.lastSyncedAt ? `Synced ${formatDate(syncConfig.lastSyncedAt)}` : 'Sync connected';
+      } else {
+        if (label) label.textContent = 'Saved on device';
+      }
+    }
+
+    // Desktop sync button visibility & spinner
+    if (syncBtnDesktop) {
+      syncBtnDesktop.hidden = !connected;
+      syncBtnDesktop.querySelector('.icon-sync')?.classList.toggle('spinning', isSyncing);
+    }
+
+    // Mobile sync button badge & spinner
+    if (syncBtnMobile) {
+      syncBtnMobile.querySelector('.icon-sync')?.classList.toggle('spinning', isSyncing);
+    }
+    if (syncDotMobile) {
+      syncDotMobile.hidden = !connected && !isSyncing;
+      syncDotMobile.classList.remove('error', 'syncing');
+      if (isSyncing) syncDotMobile.classList.add('syncing');
+      else if (syncConfig.lastError) syncDotMobile.classList.add('error');
+    }
+
+    // Modal sync card
+    if (syncStatusPill) {
+      syncStatusPill.classList.remove('connected', 'syncing', 'error');
+      if (isSyncing) {
+        syncStatusPill.textContent = 'Syncing...';
+        syncStatusPill.classList.add('syncing');
+      } else if (connected && syncConfig.lastError) {
+        syncStatusPill.textContent = navigator.onLine ? 'Sync error' : 'Offline';
+        syncStatusPill.classList.add('error');
+      } else if (connected) {
+        syncStatusPill.textContent = 'Connected';
+        syncStatusPill.classList.add('connected');
+      } else {
+        syncStatusPill.textContent = 'Not connected';
+      }
+    }
+
+    if (syncSetupPanel && syncConnectedPanel) {
+      syncSetupPanel.hidden = connected;
+      syncConnectedPanel.hidden = !connected;
+    }
+
+    if (syncLastTime) {
+      syncLastTime.textContent = syncConfig.lastSyncedAt
+        ? formatDate(syncConfig.lastSyncedAt)
+        : 'Never';
+    }
+    if (syncGistIdLabel) {
+      syncGistIdLabel.textContent = syncConfig.gistId || '—';
+      syncGistIdLabel.title = syncConfig.gistId || '';
+    }
+    if (syncAutoToggle) {
+      syncAutoToggle.checked = syncConfig.autoSync;
+    }
+    if (syncErrorConnected) {
+      if (connected && syncConfig.lastError) {
+        syncErrorConnected.textContent = syncConfig.lastError;
+        syncErrorConnected.hidden = false;
+      } else {
+        syncErrorConnected.hidden = true;
+      }
+    }
   }
 
   // =========================================================================
@@ -1298,14 +1731,70 @@
       if (e.target === noteModal) closeNoteModal();
     });
 
-    // Backup Modal
-    const openBackup = () => { backupModal.hidden = false; };
+    // Backup & Sync Modal
+    const openBackup = () => {
+      updateSyncUI();
+      backupModal.hidden = false;
+    };
     document.getElementById('btn-backup-desktop').addEventListener('click', openBackup);
     document.getElementById('btn-backup-mobile').addEventListener('click', openBackup);
+    saveIndicator?.addEventListener('click', openBackup);
     document.getElementById('backup-modal-close').addEventListener('click', () => { backupModal.hidden = true; });
     backupModal.addEventListener('click', (e) => {
       if (e.target === backupModal) backupModal.hidden = true;
     });
+
+    // GitHub Gist Sync controls
+    syncBtnDesktop?.addEventListener('click', () => syncWithGist({ silent: false }));
+    syncBtnMobile?.addEventListener('click', () => {
+      if (syncConfig.token && syncConfig.gistId) syncWithGist({ silent: false });
+      else openBackup();
+    });
+    document.getElementById('btn-sync-now-modal')?.addEventListener('click', () => syncWithGist({ silent: false }));
+    document.getElementById('btn-sync-connect')?.addEventListener('click', async () => {
+      const token = syncTokenInput.value.trim();
+      const gistId = syncGistInput.value.trim();
+      if (!token) {
+        syncErrorSetup.textContent = 'Please paste a GitHub Personal Access Token with the "gist" scope.';
+        syncErrorSetup.hidden = false;
+        syncTokenInput.focus();
+        return;
+      }
+      const btn = document.getElementById('btn-sync-connect');
+      btn.disabled = true;
+      btn.textContent = 'Connecting...';
+      const ok = await syncWithGist({ silent: false, connectToken: token, connectGistId: gistId });
+      btn.disabled = false;
+      btn.textContent = 'Connect & Sync';
+      if (ok) {
+        syncTokenInput.value = '';
+        syncGistInput.value = '';
+      }
+    });
+    syncAutoToggle?.addEventListener('change', () => {
+      syncConfig.autoSync = syncAutoToggle.checked;
+      saveSyncConfig();
+      showToast(syncConfig.autoSync ? 'Auto-sync enabled' : 'Auto-sync paused');
+    });
+    document.getElementById('btn-sync-disconnect')?.addEventListener('click', () => {
+      const ok = window.confirm('Disconnect GitHub Gist sync on this device? Your local notes will stay safe.');
+      if (!ok) return;
+      clearTimeout(syncDebounceTimer);
+      syncConfig = { token: '', gistId: '', lastSyncedAt: 0, autoSync: true, lastError: '' };
+      saveSyncConfig();
+      updateSyncUI();
+      showToast('Sync disconnected');
+    });
+
+    // Re-sync cleanly when returning to the app or regaining internet
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') maybeBackgroundSync();
+    });
+    window.addEventListener('online', () => {
+      updateSyncUI();
+      maybeBackgroundSync();
+    });
+    window.addEventListener('offline', updateSyncUI);
 
     document.getElementById('btn-export-md').addEventListener('click', () => {
       const stamp = new Date().toISOString().slice(0, 10);
@@ -1391,7 +1880,11 @@
 
   // Boot
   bindEvents();
+  updateSyncUI();
   render();
   handleUrlShortcut();
   registerServiceWorker();
+  if (syncConfig.token && syncConfig.autoSync) {
+    setTimeout(() => maybeBackgroundSync(), 500);
+  }
 })();

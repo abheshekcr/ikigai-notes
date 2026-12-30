@@ -272,7 +272,15 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   gap: 7px;
   font-size: 0.76rem;
   color: var(--text-faint);
-  padding: 0 6px;
+  padding: 4px 6px;
+  border-radius: var(--radius-sm);
+  width: 100%;
+  text-align: left;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.save-indicator:hover {
+  background: var(--surface-muted);
+  color: var(--text-muted);
 }
 .save-dot {
   width: 7px;
@@ -280,10 +288,150 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   border-radius: 50%;
   background: var(--good);
   opacity: 0.85;
+  flex-shrink: 0;
 }
-.save-indicator.saving .save-dot {
+.save-indicator.saving .save-dot,
+.save-indicator.syncing .save-dot {
   background: var(--paid);
   animation: pulse 0.9s infinite;
+}
+.save-indicator.synced .save-dot {
+  background: var(--good);
+  opacity: 1;
+}
+.save-indicator.error .save-dot {
+  background: var(--danger);
+  opacity: 1;
+}
+
+.mobile-sync-btn {
+  position: relative;
+}
+.sync-badge-dot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--good);
+  border: 1.5px solid var(--bg);
+}
+.sync-badge-dot.error { background: var(--danger); }
+.sync-badge-dot.syncing { background: var(--paid); }
+.icon-sync.spinning {
+  animation: spin 0.9s linear infinite;
+}
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+/* Sync Card inside Backup Modal */
+.sync-card {
+  border-color: var(--gold-ring);
+  background: linear-gradient(155deg, var(--gold-soft), var(--bg) 52%);
+}
+.sync-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.sync-pill {
+  font-size: 0.69rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-muted);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.sync-pill.connected {
+  background: var(--good-soft);
+  color: var(--good);
+}
+.sync-pill.syncing {
+  background: var(--paid-soft);
+  color: var(--paid);
+}
+.sync-pill.error {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.sync-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.sync-token-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--need);
+  text-decoration: none;
+  padding: 7px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--need-soft);
+  width: fit-content;
+}
+.sync-token-link:hover { text-decoration: underline; }
+.sync-token-link code {
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+.sync-meta-box {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 0.82rem;
+}
+.sync-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.sync-meta-label { color: var(--text-muted); }
+.sync-gist-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sync-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  font-weight: 500;
+  cursor: pointer;
+}
+.sync-toggle-row input {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--good);
+  cursor: pointer;
+}
+.sync-error-msg {
+  margin: 0;
+  font-size: 0.79rem;
+  color: var(--danger);
+  background: var(--danger-soft);
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  line-height: 1.4;
 }
 
 .sidebar-actions {
